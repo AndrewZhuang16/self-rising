@@ -88,7 +88,7 @@ uv pip sync --python .venv/bin/python requirements.lock.txt
 
 ### 最小强化学习环境
 
-已实现 `self_rising.envs.rising.RisingEnv`：固定侧倒起点、两个归一化关节目标动作、100 Hz 控制、连续站稳 1 秒成功终止、10 秒超时截断。当前尚未接入 PPO 训练，详细观测、奖励和验证结果见 [第二步.md](第二步.md)。
+已实现 `self_rising.envs.rising.RisingEnv`：固定侧倒起点、两个归一化关节目标动作、100 Hz 控制、连续站稳 1 秒成功终止、10 秒超时截断。已接入 PPO 训练，训练入口默认使用 20 Hz 目标变化率动作；详细观测、奖励和验证结果见 [第二步.md](第二步.md)。
 
 ```sh
 .venv/bin/python -m unittest discover -s self_rising/tests
@@ -103,7 +103,7 @@ uv pip sync --python .venv/bin/python requirements.lock.txt
 .venv/bin/python -m self_rising.training.train --timesteps 100000 --eval-episodes 10
 ```
 
-每次在 `runs/ppo_时间戳/` 下生成独立运行目录，包括配置与版本快照、回合日志、PPO 更新日志、最终策略 `final.zip`、每 10,000 步检查点及加载后评估结果。PPO 按 256 步 rollout 收集数据，实际步数可能向上取整。
+每次在 `runs/ppo_时间戳/` 下生成独立运行目录，包括配置与版本快照、回合日志、PPO 更新日志、最终策略 `final.zip`、每 10,000 步检查点及加载后评估结果。PPO 按每环境 1024 步 rollout 收集数据，实际步数可能向上取整。
 
 单独加载评估（将路径替换为实际运行目录）：
 
@@ -134,3 +134,31 @@ macOS 查看策略动作（需要图形桌面；关闭窗口会中断本次评�
 ```
 
 也可指定 `checkpoints/ppo_步数_steps.zip`。续训加载策略与优化器状态，保留累计训练步数，并沿用原环境和 PPO 配置；检查成功条件、模型签名及依赖版本是否一致。结果写入新的运行目录，原模型保留。仿真从新回合开始，随机种子使用本次 `--seed`，不恢复中断时的物理状态或随机数序列，因此不保证与未中断训练逐步相同。省略 `--resume` 则重新训练。
+
+### 8 环境并行采样
+
+训练默认使用 1 个环境；指定 `--n-envs 8` 可使用 8 个子进程环境，共同训练同一个 PPO 策略。各环境随机种子由基础 seed 加环境编号区分，起始物理姿态仍固定。
+
+```sh
+.venv/bin/mjpython -m self_rising.training.train --n-envs 8 --timesteps 1000000 --eval-episodes 10 --view
+```
+
+窗口只显示第一个环境，不暂停或限速其他环境。训练总步数是所有环境的合计；默认每次更新收集 `8 × 1024 = 8192` 步，实际步数可能向上取整。每个环境生成独立 `episodes_编号.monitor.csv`。检查点按合计约 10,000 步保存。`--resume` 可从单环境模型切换到 8 环境续训。
+
+当前统一使用 `rising` 奖励：朝向与高度误差扣分、接近站立时的运动扣分，以及当前达标加分；连续站稳 1 秒额外 +20 并结束。成功要求目标高度、倾斜角与三项低速条件同时满足。具体公式见《第二步.md》的“收敛方案与已验证模型”。
+
+### 当前推荐：平滑动作的单环境 PPO
+
+训练入口现在默认采用20 Hz受限目标变化率控制、完整姿态/高度/低速成功判定，以及匹配物理时间尺度的 PPO 参数。无需先训练行为克隆。每5000步评估并保存 best.zip，达到固定起点成功条件后提前停止，最终仍生成 final.zip 和评估结果。旧模型续训沿用其配置；要采用这套新方案请从头训练。
+
+```sh
+.venv/bin/mjpython -m self_rising.training.train --n-envs 1 --timesteps 100000 --eval-episodes 10 --view
+```
+
+已验证模型可直接观看，无需先训练：
+
+```sh
+.venv/bin/mjpython -m self_rising.training.evaluate runs/ppo_20261120_192646_821468/final.zip --episodes 3 --view
+```
+
+该模型固定侧倒起点的10回合评估全部成功，并通过额外3秒稳定保持验证；连续10秒的严格保持尚未通过。详细公式、测试和限制见《第二步.md》的“收敛方案与已验证模型”。

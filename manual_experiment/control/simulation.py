@@ -20,7 +20,8 @@ FALLEN_POSE = ROOT / 'manual_experiment/data/poses/fallen.json'
 class Simulation:
     """持有模型定义 model 和可变仿真状态 data。"""
 
-    def __init__(self):
+    def __init__(self, save_fallen_pose=True):
+        self.save_fallen_pose = save_fallen_pose
         self.model = mujoco.MjModel.from_xml_path(str(MODEL))
         self.data = mujoco.MjData(self.model)
         # foot 是机器人的自由基座，用它的朝向计算整体倾角。
@@ -64,6 +65,8 @@ class Simulation:
             raise RuntimeError('侧倒姿态在 10 秒内未落稳，请检查模型接触与控制参数')
         # 拷贝以免后续仿真修改缓存；重置使用内存缓存，文件供人工检查。
         self._fallen_qpos = self.data.qpos.copy()
+        if not self.save_fallen_pose:
+            return
         FALLEN_POSE.parent.mkdir(parents=True, exist_ok=True)
         FALLEN_POSE.write_text(json.dumps({
             'description': '当前模型在零目标角度控制下自然落稳；重置时速度清零。',

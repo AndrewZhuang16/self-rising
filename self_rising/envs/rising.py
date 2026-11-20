@@ -7,7 +7,13 @@ from gymnasium import spaces
 
 from manual_experiment.control.metrics import measure
 from manual_experiment.control.simulation import Simulation
-from manual_experiment.control.success import SuccessDetector
+from self_rising.envs.height_success import HeightSuccessDetector
+
+
+DEFAULT_STABILITY = {
+    'linear_scale': .1, 'angular_scale': 1., 'joint_scale': 2.,
+    'max_linear_speed': .01, 'max_angular_speed': .1, 'max_joint_speed': .1,
+}
 
 
 class RisingEnv(gym.Env):
@@ -15,7 +21,8 @@ class RisingEnv(gym.Env):
     metadata = {"render_modes": []}  # noqa: RUF012
 
     def __init__(self, frame_skip=10, max_seconds=10.0,
-                 standing_height_m=0.05135463, fallen_height_m=0.02731747):
+                 standing_height_m=0.05135, height_tolerance_m=0.002, hold_seconds=1.0, stability=None,
+                 action_mode="target", reward_mode="rising", action_rate=3.0):
         # 一次 step 保持同一动作 frame_skip 个物理步；max_seconds 是回合时长上限。
         # 若物理步长为 0.001 秒、frame_skip=10，通常每 0.01 秒决策一次。
         super().__init__()
@@ -24,13 +31,29 @@ class RisingEnv(gym.Env):
         if not np.isfinite(max_seconds) or max_seconds <= 0:
             raise ValueError("max_seconds 必须为正有限数")
         # sim 管理物理仿真，detector 判断是否连续稳定站立了足够长时间。
-        if (not np.isfinite(standing_height_m) or not np.isfinite(fallen_height_m)
-                or not 0 <= fallen_height_m < standing_height_m):
-            raise ValueError("高度参考必须有限且 0 <= 侧倒高度 < 站立高度")
+        if any(not np.isfinite(v) or v <= 0 for v in
+               (standing_height_m, height_tolerance_m, hold_seconds)):
+            raise ValueError("目标高度、容差和保持时长必须为正有限数")
+        if action_mode not in ('target', 'rate') or reward_mode != 'rising':
+            raise ValueError('未知动作或奖励模式')
+        if not np.isfinite(action_rate) or action_rate <= 0:
+            raise ValueError('动作变化率必须为正有限数')
+        self.action_mode, self.reward_mode, self.action_rate = action_mode, reward_mode, action_rate
         self.standing_height_m = standing_height_m
-        self.fallen_height_m = fallen_height_m
-        self.sim = Simulation()
-        self.detector = SuccessDetector()
+        self.stability = dict(DEFAULT_STABILITY if stability is None else stability)
+        # 兼容已保存的 rising 配置；旧高度奖励参数不再使用。
+        self.stability.pop('fallen_height_m', None)
+        self.stability.pop('coefficient', None)
+        if set(self.stability) != set(DEFAULT_STABILITY) or any(
+                not np.isfinite(v) or v <= 0 for v in self.stability.values()):
+            raise ValueError('稳定奖励配置必须完整且数值为正有限数')
+        self.sim = Simulation(save_fallen_pose=False)
+        self.detector = HeightSuccessDetector(standing_height_m, height_tolerance_m, hold_seconds, {
+            'linear_speed_m_s': self.stability['max_linear_speed'],
+            'angular_speed_rad_s': self.stability['max_angular_speed'],
+            'joint_speed_rad_s': self.stability['max_joint_speed'],
+        })
+        self.detector.speed_limits['tilt_deg'] = 5.
         self.frame_skip = frame_skip
         # 监控位置、速度、加速度的数值异常。
         self.bad_warnings = [
@@ -57,6 +80,11 @@ class RisingEnv(gym.Env):
         # 环境创建后必须先 reset；回合结束后也必须 reset 才能继续执行动作。
         self._done = True
 
+    def viewer_state(self):
+        """传输第一个子进程的画面状态，避免跨进程共享 MuJoCo 对象。"""
+        return (self.sim.data.qpos.copy(), self.sim.data.qvel.copy(),
+                self.sim.data.ctrl.copy())
+
     def action_from_targets(self, targets):
         """物理关节目标（弧度）转换为环境动作；不改动录制时序。"""
         return (
@@ -64,13 +92,25 @@ class RisingEnv(gym.Env):
             - 1
         )
 
-    def _height_reward(self):
-        """目标以下按恢复比例给分，超过站立高度则按超出比例扣分。"""
-        height = self.metrics["height_m"]
-        span = self.standing_height_m - self.fallen_height_m
-        if height <= self.standing_height_m:
-            return float(np.clip((height - self.fallen_height_m) / span, 0, 1))
-        return -float(np.clip((height - self.standing_height_m) / span, 0, 1))
+    def _measure(self):
+        metrics = measure(self.sim, self.detector.config)
+        metrics['joint_speed_rad_s'] = float(np.linalg.norm(self.sim.data.qvel[self.vadr]))
+        return metrics
+
+    def _reward_terms(self):
+        s = self.stability
+        penalty = (.4 * np.clip(self.metrics['linear_speed_m_s'] / s['linear_scale'], 0, 1)
+                   + .4 * np.clip(self.metrics['angular_speed_rad_s'] / s['angular_scale'], 0, 1)
+                   + .2 * np.clip(self.metrics['joint_speed_rad_s'] / s['joint_scale'], 0, 1))
+        orientation = (1 + np.cos(np.radians(self.metrics['tilt_deg']))) / 2
+        height_error = min(abs(self.metrics['height_m'] - self.standing_height_m) / .03, 2.)
+        gate = orientation ** 4 * np.exp(-height_error ** 2)
+        return {
+            'motion_penalty': float(penalty),
+            'reward_rate': float(-2 * (1 - orientation) - height_error
+                                 - .15 * gate * penalty
+                                 + float(self.detector.result()['currently_stable'])),
+        }
 
     def _observation(self):
         """生成智能体看到的状态向量，共 17 项。"""
@@ -106,6 +146,8 @@ class RisingEnv(gym.Env):
             **self.metrics,
             **self.detector.result(),
             "is_success": self.detector.first_success_time is not None,
+            "task": "rising_stable",
+            **self._reward_terms(),
             "elapsed_seconds": self.physics_steps * self.sim.model.opt.timestep,
         }
 
@@ -116,7 +158,7 @@ class RisingEnv(gym.Env):
         # 清除上一回合的物理状态、成功记录和计数，从侧倒姿态重新开始。
         self.sim.reset("fallen")
         self.detector.reset()
-        self.metrics = measure(self.sim, self.detector.config)
+        self.metrics = self._measure()
         self.detector.update(self.metrics, self.sim.data.time)
         # 物理步数从零开始；初始控制目标也换算成动作，供后续计算动作变化量。
         self.physics_steps = 0
@@ -137,9 +179,11 @@ class RisingEnv(gym.Env):
         # 超出 [-1, 1] 的动作截到边界，再映射成实际目标角度。
         action = np.clip(action, -1.0, 1.0)
         # -1 对应角度下限，+1 对应上限，0 对应上下限的中点。
-        self.sim.data.ctrl[:] = self.low + (action + 1) * 0.5 * (self.high - self.low)
-        # 与上次动作的平均平方差：变化越大，后面的平滑惩罚越大。
-        delta = float(np.mean((action - self.previous_action) ** 2))
+        if self.action_mode == 'rate':
+            target = self.sim.data.ctrl + action * self.action_rate * self.frame_skip * self.sim.model.opt.timestep
+            self.sim.data.ctrl[:] = np.clip(target, self.low, self.high)
+        else:
+            self.sim.data.ctrl[:] = self.low + (action + 1) * 0.5 * (self.high - self.low)
         reward = 0.0
         terminated = truncated = False
         # 保持同一目标，最多推进 frame_skip 个物理步；成功或超时可提前结束。
@@ -175,18 +219,12 @@ class RisingEnv(gym.Env):
                     },
                 )
             # 测量倾角、整机质心高度和速度，并更新连续稳定时长。
-            self.metrics = measure(self.sim, self.detector.config)
+            self.metrics = self._measure()
             self.detector.update(self.metrics, self.sim.data.time)
-            # 实验：不再计算朝向分，只奖励整机质心接近站立高度。
-            height = self._height_reward()
-            # 本步同时满足倾角、高度、速度要求得 1；此处尚不要求持续足够时长。
-            stable = float(self.detector.result()["currently_stable"])
-            # 加上高度、稳定奖励，减去动作变化惩罚。
-            # 乘每步时长，按仿真时间累计；delta 在本次决策的各物理步中不变。
-            reward += (
-                height + stable - 0.01 * delta
-            ) * self.sim.model.opt.timestep
-            # terminated 表示连续稳定达到时长要求，任务成功。
+            # 累计姿态、高度、运动和稳定状态的奖励。
+            terms = self._reward_terms()
+            reward += terms['reward_rate'] * self.sim.model.opt.timestep
+            # terminated 表示姿态、高度与低速条件连续满足保持时长。
             terminated = self.detector.first_success_time is not None
             # truncated 表示时间耗尽；若同一步成功，则优先判成功。
             truncated = self.physics_steps >= self.max_steps and not terminated
@@ -194,9 +232,9 @@ class RisingEnv(gym.Env):
                 break
         if terminated:
             # 成功后额外奖励一次。
-            reward += 10.0
+            reward += 20.0
         # 缓存本次动作、结束标记和最新观测，为下一次调用做准备。
-        self.previous_action = action.copy()
+        self.previous_action = self.action_from_targets(self.sim.data.ctrl) if self.action_mode == "rate" else action.copy()
         self._done = terminated or truncated
         self.last_observation = self._observation()
         return (

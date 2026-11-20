@@ -22,3 +22,15 @@ class TrainingViewerTest(unittest.TestCase):
         callback._on_training_end()
         callback.close()
         window.close.assert_called_once()
+
+    def test_remote_state_only_fetches_first_environment(self):
+        import numpy as np
+        sim = MagicMock()
+        vector = MagicMock()
+        vector.env_method.return_value = [(np.zeros(9), np.zeros(8), np.zeros(2))]
+        callback = TrainingViewer(sim, vector_env=vector)
+        callback.viewer = MagicMock()
+        with patch('self_rising.training.viewer.time.monotonic', return_value=1.), patch('mujoco.mj_forward') as forward:
+            self.assertTrue(callback._on_step())
+        vector.env_method.assert_called_once_with('viewer_state', indices=[0])
+        forward.assert_called_once_with(sim.model, sim.data)

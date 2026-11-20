@@ -98,7 +98,8 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--view", action="store_true", help="macOS 使用 mjpython 启动")
     args = parser.parse_args()
-    run_config = json.loads((args.model.parent / "config.json").read_text())
+    run_directory = args.model.parent.parent if args.model.parent.name == "checkpoints" else args.model.parent
+    run_config = json.loads((run_directory / "config.json").read_text())
     from manual_experiment.control.success import CONFIG
 
     if json.loads(CONFIG.read_text()) != run_config["success"]:
