@@ -93,3 +93,36 @@ uv pip sync --python .venv/bin/python requirements.lock.txt
 ```sh
 .venv/bin/python -m unittest discover -s self_rising/tests
 ```
+
+### PPO 训练与评估
+
+先做短程流程检查，默认正式入口训练 100,000 个环境步（不保证学会起身）：
+
+```sh
+.venv/bin/python -m self_rising.training.train --timesteps 2048 --eval-episodes 2
+.venv/bin/python -m self_rising.training.train --timesteps 100000 --eval-episodes 10
+```
+
+每次在 `runs/ppo_时间戳/` 下生成独立运行目录，包括配置与版本快照、回合日志、PPO 更新日志、最终策略 `final.zip`、每 10,000 步检查点及加载后评估结果。PPO 按 256 步 rollout 收集数据，实际步数可能向上取整。
+
+单独加载评估（将路径替换为实际运行目录）：
+
+```sh
+.venv/bin/python -m self_rising.training.evaluate runs/实际运行目录/final.zip --episodes 10
+```
+
+macOS 查看策略动作（需要图形桌面；关闭窗口会中断本次评估）：
+
+```sh
+.venv/bin/mjpython -m self_rising.training.evaluate runs/实际运行目录/final.zip --episodes 1 --view
+```
+
+默认评估要求成功率至少 90%；固定起点、确定性策略的多次评估可能完全相同，不能据此声称具有扰动鲁棒性。接触力记录仅取控制采样时刻，不是每个物理步的真实峰值。训练过程不使用人工示范或行为克隆。
+
+训练时显示 MuJoCo 窗口（macOS）：
+
+```sh
+.venv/bin/mjpython -m self_rising.training.train --timesteps 100000 --eval-episodes 10 --view
+```
+
+画面最多每秒刷新 30 次，训练仍尽快运行，不按现实时间限速；看到的是训练采样中的动作，可能跳帧。关闭窗口会提前停止训练采样，然后保存当前策略并执行无窗口评估。不要在查看器中拖动机器人或修改物理状态，以免影响训练。省略 `--view` 保持无窗口训练。
