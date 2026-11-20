@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eval-episodes", type=int, default=10)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--resume", type=Path, help="从 final.zip 或检查点继续训练；timesteps 为新增步数")
     parser.add_argument("--view", action="store_true", help="显示训练画面；macOS 使用 mjpython")
     args = parser.parse_args()
     if args.timesteps < 1 or args.eval_episodes < 1:
@@ -44,6 +45,17 @@ def main():
         "ent_coef": 0.0,
         "policy_kwargs": {"net_arch": [64, 64]},
     }
+    resume_config = None
+    if args.resume is not None:
+        args.resume = args.resume.resolve()
+        if not args.resume.is_file():
+            parser.error(f"模型不存在：{args.resume}")
+        source = args.resume.parent
+        if source.name == 'checkpoints':
+            source = source.parent
+        resume_config = json.loads((source / 'config.json').read_text())
+        env_config = resume_config['env']
+        ppo_config = resume_config['ppo']
     env = Monitor(
         RisingEnv(**env_config),
         str(directory / "episodes"),
@@ -79,9 +91,20 @@ def main():
     (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     training_viewer = TrainingViewer(env.unwrapped.sim) if args.view else None
     try:
-        model = PPO(
-            "MlpPolicy", env, seed=args.seed, device="cpu", verbose=1, **ppo_config
-        )
+        if resume_config is not None:
+            for key in ('success', 'model_signature', 'versions'):
+                if config[key] != resume_config[key]:
+                    raise ValueError(f'续训配置不兼容：{key}')
+            model = PPO.load(args.resume, env=env, device='cpu')
+            model.set_random_seed(args.seed)
+        else:
+            model = PPO(
+                "MlpPolicy", env, seed=args.seed, device="cpu", verbose=1, **ppo_config
+            )
+        starting_steps = model.num_timesteps
+        config['resume_from'] = str(args.resume) if args.resume else None
+        config['starting_timesteps'] = starting_steps
+        (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         model.set_logger(configure(str(directory), ["stdout", "csv"]))
         callback = CheckpointCallback(
             save_freq=10_000,
@@ -89,7 +112,7 @@ def main():
             name_prefix="ppo",
         )
         callbacks = [callback, training_viewer] if training_viewer is not None else [callback]
-        model.learn(total_timesteps=args.timesteps, callback=callbacks)
+        model.learn(total_timesteps=args.timesteps, callback=callbacks, reset_num_timesteps=False)
         model.save(directory / "final.zip")
         # 加载磁盘策略后使用全新环境评估，验证保存/加载链路。
         loaded = PPO.load(directory / "final.zip", device="cpu")
@@ -100,6 +123,7 @@ def main():
             env_config=env_config,
         )
         result["actual_training_timesteps"] = model.num_timesteps
+        result["additional_training_timesteps"] = model.num_timesteps - starting_steps
         (directory / "evaluation.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2) + "\n"
         )
