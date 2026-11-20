@@ -33,7 +33,8 @@ def main():
         "ppo_%Y%m%d_%H%M%S_%f"
     )
     directory.mkdir(parents=True, exist_ok=False)
-    env_config = {"frame_skip": 10, "max_seconds": 10.0}
+    env_config = {"frame_skip": 10, "max_seconds": 10.0,
+                  "standing_height_m": 0.05135463, "fallen_height_m": 0.02731747}
     ppo_config = {
         "n_steps": 256,
         "batch_size": 64,

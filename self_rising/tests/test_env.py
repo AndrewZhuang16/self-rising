@@ -66,3 +66,16 @@ class EnvironmentTest(unittest.TestCase):
         self.assertFalse(terminated)
         self.assertTrue(truncated)
         self.assertEqual(env.physics_steps, 15)
+
+    def test_target_height_reward(self):
+        env = RisingEnv()
+        env.reset()
+        low, high = env.fallen_height_m, env.standing_height_m
+        for height, expected in [(low, 0), ((low + high) / 2, .5),
+                                 (high, 1), (high + (high-low)/2, -.5),
+                                 (high + 2*(high-low), -1)]:
+            env.metrics['height_m'] = height
+            self.assertAlmostEqual(env._height_reward(), expected)
+        env.metrics['height_m'] = high
+        env.metrics['tilt_deg'] = 90
+        self.assertEqual(env._height_reward(), 1.)

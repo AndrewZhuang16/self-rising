@@ -14,7 +14,8 @@ class RisingEnv(gym.Env):
     # Gymnasium 是强化学习环境接口；这里没有提供画面渲染模式。
     metadata = {"render_modes": []}  # noqa: RUF012
 
-    def __init__(self, frame_skip=10, max_seconds=10.0):
+    def __init__(self, frame_skip=10, max_seconds=10.0,
+                 standing_height_m=0.05135463, fallen_height_m=0.02731747):
         # 一次 step 保持同一动作 frame_skip 个物理步；max_seconds 是回合时长上限。
         # 若物理步长为 0.001 秒、frame_skip=10，通常每 0.01 秒决策一次。
         super().__init__()
@@ -23,6 +24,11 @@ class RisingEnv(gym.Env):
         if not np.isfinite(max_seconds) or max_seconds <= 0:
             raise ValueError("max_seconds 必须为正有限数")
         # sim 管理物理仿真，detector 判断是否连续稳定站立了足够长时间。
+        if (not np.isfinite(standing_height_m) or not np.isfinite(fallen_height_m)
+                or not 0 <= fallen_height_m < standing_height_m):
+            raise ValueError("高度参考必须有限且 0 <= 侧倒高度 < 站立高度")
+        self.standing_height_m = standing_height_m
+        self.fallen_height_m = fallen_height_m
         self.sim = Simulation()
         self.detector = SuccessDetector()
         self.frame_skip = frame_skip
@@ -57,6 +63,14 @@ class RisingEnv(gym.Env):
             2 * (np.asarray(targets, dtype=float) - self.low) / (self.high - self.low)
             - 1
         )
+
+    def _height_reward(self):
+        """目标以下按恢复比例给分，超过站立高度则按超出比例扣分。"""
+        height = self.metrics["height_m"]
+        span = self.standing_height_m - self.fallen_height_m
+        if height <= self.standing_height_m:
+            return float(np.clip((height - self.fallen_height_m) / span, 0, 1))
+        return -float(np.clip((height - self.standing_height_m) / span, 0, 1))
 
     def _observation(self):
         """生成智能体看到的状态向量，共 17 项。"""
@@ -163,18 +177,14 @@ class RisingEnv(gym.Env):
             # 测量倾角、整机质心高度和速度，并更新连续稳定时长。
             self.metrics = measure(self.sim, self.detector.config)
             self.detector.update(self.metrics, self.sim.data.time)
-            # 直立程度得分：倾角 0° 得 1，90° 得 0.5，180° 得 0。
-            upright = (1 + np.cos(np.radians(self.metrics["tilt_deg"]))) / 2
-            # 高度除以成功阈值，再限制在 [0, 1]；达到阈值后不继续加分。
-            height = np.clip(
-                self.metrics["height_m"] / self.detector.config["min_height_m"], 0, 1
-            )
+            # 实验：不再计算朝向分，只奖励整机质心接近站立高度。
+            height = self._height_reward()
             # 本步同时满足倾角、高度、速度要求得 1；此处尚不要求持续足够时长。
             stable = float(self.detector.result()["currently_stable"])
-            # 加上直立、高度、稳定奖励，减去动作变化惩罚。
+            # 加上高度、稳定奖励，减去动作变化惩罚。
             # 乘每步时长，按仿真时间累计；delta 在本次决策的各物理步中不变。
             reward += (
-                upright + height + stable - 0.01 * delta
+                height + stable - 0.01 * delta
             ) * self.sim.model.opt.timestep
             # terminated 表示连续稳定达到时长要求，任务成功。
             terminated = self.detector.first_success_time is not None
