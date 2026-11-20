@@ -1,0 +1,10 @@
+{
+  "base_body": "foot",
+  "ground_geom": "ground_collision",
+  "height_reference": "base_subtree_com",
+  "max_tilt_deg": 5.0,
+  "min_height_m": 0.045,
+  "max_linear_speed_m_s": 0.01,
+  "max_angular_speed_rad_s": 0.1,
+  "hold_seconds": 1.0
+}
