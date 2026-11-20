@@ -85,3 +85,11 @@ uv pip sync --python .venv/bin/python requirements.lock.txt
 ```
 
 仅根据直接依赖安装时，使用 `uv pip install --python .venv/bin/python -r requirements.txt`。
+
+### 最小强化学习环境
+
+已实现 `self_rising.envs.rising.RisingEnv`：固定侧倒起点、两个归一化关节目标动作、100 Hz 控制、连续站稳 1 秒成功终止、10 秒超时截断。当前尚未接入 PPO 训练，详细观测、奖励和验证结果见 [第二步.md](第二步.md)。
+
+```sh
+.venv/bin/python -m unittest discover -s self_rising/tests
+```
