@@ -42,9 +42,9 @@ class Simulation:
         else:
             raise ValueError(f'未知初始姿态：{pose}')
 
-    def _prepare_fallen_pose(self):
+    def _prepare_fallen_pose(self, direction='right', angular_tolerance=.001):
         """每次启动按当前模型重新落稳，缓存姿态并保存可检查的快照。"""
-        self._place_reference('fallen')
+        self._place_reference('fallen', direction)
         dt = self.model.opt.timestep
         quiet_steps = 0
         # 零目标角度仍由位置执行器控制，并不代表关闭电机或输出力为零。
@@ -52,9 +52,9 @@ class Simulation:
             mujoco.mj_step(self.model, self.data)
             if not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all()):
                 raise RuntimeError('生成侧倒初始姿态时物理状态异常')
-            # 基座线速度 < 1 mm/s，角速度及关节速度 < 0.001 rad/s，持续 0.5 s。
+            # 基座线速度 < 1 mm/s，角速度及关节速度低于指定容差，持续 0.5 s。
             quiet = (np.max(np.abs(self.data.qvel[:3])) < .001
-                     and np.max(np.abs(self.data.qvel[3:])) < .001
+                     and np.max(np.abs(self.data.qvel[3:])) < angular_tolerance
                      and self.data.ncon > 0)
             # 必须连续静止；中途再次运动，就重新累计静止时间。
             quiet_steps = quiet_steps + 1 if quiet else 0
@@ -75,12 +75,16 @@ class Simulation:
             'ctrl': [0.] * self.model.nu,
         }, indent=2, ensure_ascii=False) + '\n')
 
-    def _place_reference(self, pose):
+    def _place_reference(self, pose, direction='right'):
         """设置参考朝向，并按碰撞网格最低点调整基座高度。"""
         mujoco.mj_resetData(self.model, self.data)
         # 模型的局部 Z 轴作为直立参考；侧倒绕 X 轴旋转 90 度。
+        # 方向以直立机体坐标定义：前 +X、后 -X、左 +Y、右 -Y。
+        c = np.sqrt(.5)
+        rotations = {'left': [c, -c, 0, 0], 'right': [c, c, 0, 0],
+                     'front': [c, 0, c, 0], 'back': [c, 0, -c, 0]}
         self.data.qpos[3:7] = ([1, 0, 0, 0] if pose == 'upright'
-                                     else [np.sqrt(.5), np.sqrt(.5), 0, 0])
+                                     else rotations[direction])
         # 先更新各 geom 的世界坐标变换，后面才能计算旋转后的最低点。
         mujoco.mj_forward(self.model, self.data)
         # 按实际参与碰撞的网格顶点放置到地面上方，避免重置穿透。

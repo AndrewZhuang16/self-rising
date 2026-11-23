@@ -8,13 +8,16 @@ from pathlib import Path
 
 import numpy as np
 from stable_baselines3 import PPO
-from self_rising.envs.rising import RisingEnv
+from self_rising.envs.rising import RisingEnv, DIRECTIONS
 
 
 def evaluate(model, *, episodes=10, seed=1000, env_config=None, view=False):
     if episodes < 1:
         raise ValueError("episodes 必须为正整数")
     env = RisingEnv(**(env_config or {}))
+    four_directions = env.initial_state_mode == 'four_directions'
+    if four_directions and episodes < 4:
+        raise ValueError('四方向评估至少需要 4 回合，确保覆盖所有方向')
     rows = []
     viewer = None
     if view:
@@ -25,7 +28,8 @@ def evaluate(model, *, episodes=10, seed=1000, env_config=None, view=False):
         viewer.cam.lookat[:] = env.sim.data.subtree_com[env.sim.base]
     try:
         for episode in range(episodes):
-            obs, info = env.reset(seed=seed + episode)
+            obs, info = env.reset(seed=seed + episode, options=(
+                {'direction': DIRECTIONS[episode % 4]} if four_directions else None))
             total_reward = 0.0
             max_contacts = 0
             max_contact_force = 0.0
@@ -72,7 +76,15 @@ def evaluate(model, *, episodes=10, seed=1000, env_config=None, view=False):
             viewer.close()
         env.close()
     successes = [row for row in rows if row["is_success"]]
+    by_direction = {}
+    for direction in dict.fromkeys(row['fallen_direction'] for row in rows):
+        group = [r for r in rows if r['fallen_direction'] == direction]
+        by_direction[direction] = {
+            'episodes': len(group),
+            'success_rate': sum(r['is_success'] for r in group) / len(group),
+        }
     return {
+        "by_direction": by_direction,
         "episodes": rows,
         "success_rate": len(successes) / episodes,
         "mean_return": float(np.mean([r["return"] for r in rows])),
@@ -84,9 +96,9 @@ def evaluate(model, *, episodes=10, seed=1000, env_config=None, view=False):
         "acceptance": {
             "episodes": episodes,
             "required_success_rate": 0.9,
-            "passed": len(successes) / episodes >= 0.9,
+            "passed": all(g["success_rate"] >= 0.9 for g in by_direction.values()),
         },
-        "note": "固定起点及确定性策略，各回合可能完全相同；结果不代表扰动鲁棒性。",
+        "note": "各方向使用固定起点及确定性策略；四方向模式按前后左右循环覆盖，结果不代表扰动鲁棒性。",
     }
 
 

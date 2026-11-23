@@ -24,6 +24,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timesteps", type=int, default=100_000)
     parser.add_argument("--n-envs", type=int, default=1, help="并行采样环境数，默认 1")
+    parser.add_argument("--initial-state-mode", choices=('fixed', 'four_directions'),
+                        default=None, help="新训练默认四方向；续训沿用原配置")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eval-episodes", type=int, default=10)
     parser.add_argument("--output", type=Path)
@@ -39,6 +41,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=False)
     env_config = {"frame_skip": 50, "max_seconds": 10.0,
                   "standing_height_m": 0.05135, "height_tolerance_m": 0.002, "hold_seconds": 1.0, "stability": dict(DEFAULT_STABILITY),
+                  "initial_state_mode": args.initial_state_mode or "four_directions",
                   "action_mode": "rate", "reward_mode": "rising", "action_rate": 3.0}
     ppo_config = {
         "n_steps": 1024,
@@ -63,10 +66,14 @@ def main():
         resume_config = json.loads((source / 'config.json').read_text())
         env_config = resume_config['env']
         ppo_config = resume_config['ppo']
+        if args.initial_state_mode is not None and args.initial_state_mode != env_config.get('initial_state_mode', 'fixed'):
+            parser.error('续训必须沿用原初始状态模式；切换方向模式请从头训练')
+    if env_config.get('initial_state_mode') == 'four_directions' and args.eval_episodes < 4:
+        parser.error('四方向训练的 eval-episodes 至少为 4')
     def factory(rank):
         def build():
             return Monitor(RisingEnv(**env_config), str(directory / f"episodes_{rank}"),
-                           info_keywords=("is_success", "tilt_deg", "height_m", "stable_seconds"))
+                           info_keywords=("is_success", "fallen_direction", "tilt_deg", "height_m", "stable_seconds"))
         return build
 
     factories = [factory(rank) for rank in range(args.n_envs)]

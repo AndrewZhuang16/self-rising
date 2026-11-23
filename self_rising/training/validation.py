@@ -16,7 +16,7 @@ class ValidationCallback(BaseCallback):
         if self.num_timesteps - self.last_check < self.frequency:
             return True
         self.last_check = self.num_timesteps
-        result = evaluate(self.model, episodes=1, env_config=self.env_config)
+        result = evaluate(self.model, episodes=(4 if self.env_config.get('initial_state_mode') == 'four_directions' else 1), env_config=self.env_config)
         score = (result['success_rate'], result['mean_return'])
         self.logger.record('validation/success_rate', result['success_rate'])
         if score > self.best:

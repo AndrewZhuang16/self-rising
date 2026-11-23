@@ -10,6 +10,9 @@ from manual_experiment.control.simulation import Simulation
 from self_rising.envs.height_success import HeightSuccessDetector
 
 
+DIRECTIONS = ('front', 'back', 'left', 'right')
+
+
 DEFAULT_STABILITY = {
     'linear_scale': .1, 'angular_scale': 1., 'joint_scale': 2.,
     'max_linear_speed': .01, 'max_angular_speed': .1, 'max_joint_speed': .1,
@@ -22,7 +25,8 @@ class RisingEnv(gym.Env):
 
     def __init__(self, frame_skip=10, max_seconds=10.0,
                  standing_height_m=0.05135, height_tolerance_m=0.002, hold_seconds=1.0, stability=None,
-                 action_mode="target", reward_mode="rising", action_rate=3.0):
+                 action_mode="target", reward_mode="rising", action_rate=3.0,
+                 initial_state_mode="fixed"):
         # 一次 step 保持同一动作 frame_skip 个物理步；max_seconds 是回合时长上限。
         # 若物理步长为 0.001 秒、frame_skip=10，通常每 0.01 秒决策一次。
         super().__init__()
@@ -47,7 +51,18 @@ class RisingEnv(gym.Env):
         if set(self.stability) != set(DEFAULT_STABILITY) or any(
                 not np.isfinite(v) or v <= 0 for v in self.stability.values()):
             raise ValueError('稳定奖励配置必须完整且数值为正有限数')
+        if initial_state_mode not in ('fixed', 'four_directions'):
+            raise ValueError('未知初始状态模式')
+        self.initial_state_mode = initial_state_mode
         self.sim = Simulation(save_fallen_pose=False)
+        self.fallen_poses = {'right': self.sim._fallen_qpos.copy()}
+        if initial_state_mode == 'four_directions':
+            for direction in DIRECTIONS:
+                if direction not in self.fallen_poses:
+                    # 多面接触有微小角速度抖动：连续 0.5 秒低于 0.005 rad/s。
+                    self.sim._prepare_fallen_pose(direction, angular_tolerance=.005)
+                    self.fallen_poses[direction] = self.sim._fallen_qpos.copy()
+            self.sim._fallen_qpos = self.fallen_poses['right'].copy()
         self.detector = HeightSuccessDetector(standing_height_m, height_tolerance_m, hold_seconds, {
             'linear_speed_m_s': self.stability['max_linear_speed'],
             'angular_speed_rad_s': self.stability['max_angular_speed'],
@@ -147,15 +162,23 @@ class RisingEnv(gym.Env):
             **self.detector.result(),
             "is_success": self.detector.first_success_time is not None,
             "task": "rising_stable",
+            "fallen_direction": self.fallen_direction,
             **self._reward_terms(),
             "elapsed_seconds": self.physics_steps * self.sim.model.opt.timestep,
         }
 
     def reset(self, *, seed=None, options=None):
         """开始新回合，返回（初始观测，附加信息）。"""
-        # 按 Gymnasium 约定初始化随机数生成器；本环境的侧倒起点仍然固定。
+        # 使用环境随机数采样，让相同 seed 重现相同的方向序列。
         super().reset(seed=seed)
         # 清除上一回合的物理状态、成功记录和计数，从侧倒姿态重新开始。
+        requested = (options or {}).get('direction')
+        available = DIRECTIONS if self.initial_state_mode == 'four_directions' else ('right',)
+        if requested is not None and requested not in available:
+            raise ValueError(f'当前模式不支持倒地方向：{requested}')
+        self.fallen_direction = (requested if requested is not None
+                                 else str(self.np_random.choice(available)))
+        self.sim._fallen_qpos = self.fallen_poses[self.fallen_direction].copy()
         self.sim.reset("fallen")
         self.detector.reset()
         self.metrics = self._measure()
