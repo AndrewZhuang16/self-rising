@@ -1,0 +1,17 @@
+[project]
+name = "mujoco-self-rising"
+version = "0.1.0"
+description = "MuJoCo 两关节机器人自主起身仿真与训练"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "gymnasium==1.4.0",
+    "mujoco==3.17.0",
+    "numpy==2.5.5",
+    "stable-baselines3==2.9.2",
+    "torch==2.15.0",
+]
+
+[tool.uv]
+# 从仓库根目录直接运行源码，不构建或安装项目自身。
+package = false
