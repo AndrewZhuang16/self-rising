@@ -22,6 +22,7 @@ from self_rising.training.validation import ValidationCallback
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, help="新训练使用的 MJCF；续训沿用快照")
     parser.add_argument("--timesteps", type=int, default=100_000)
     parser.add_argument("--n-envs", type=int, default=1, help="并行采样环境数，默认 1")
     parser.add_argument("--initial-state-mode", choices=('fixed', 'four_directions'),
@@ -69,6 +70,21 @@ def main():
         ppo_config = resume_config['ppo']
         if args.initial_state_mode is not None and args.initial_state_mode != env_config.get('initial_state_mode', 'fixed'):
             parser.error('续训必须沿用原初始状态模式；切换方向模式请从头训练')
+    if args.model is not None:
+        if args.resume is not None:
+            parser.error('续训沿用快照模型，不能同时指定 --model')
+        env_config['model_path'] = str(args.model.resolve())
+        probe_height = Simulation(save_fallen_pose=False, model_path=args.model)
+        probe_height.reset('upright')
+        import mujoco
+        for _ in range(2000):
+            mujoco.mj_step(probe_height.model, probe_height.data)
+        mujoco.mj_forward(probe_height.model, probe_height.data)
+        from manual_experiment.control.metrics import measure
+        reference = measure(probe_height)
+        if reference['tilt_deg'] > 5 or reference['linear_speed_m_s'] > .01:
+            raise ValueError('新模型直立零位不稳定，不能自动设置训练目标高度')
+        env_config['standing_height_m'] = reference['height_m']
     if env_config.get('initial_state_mode') == 'four_directions' and args.eval_episodes < 4:
         parser.error('四方向训练的 eval-episodes 至少为 4')
     # 每个工厂各自创建 MuJoCo 状态；spawn 子进程不共享可变的 model/data。
@@ -81,7 +97,7 @@ def main():
     factories = [factory(rank) for rank in range(args.n_envs)]
     env = (SubprocVecEnv(factories, start_method='spawn') if args.n_envs > 1
            else DummyVecEnv(factories))
-    probe = Simulation(save_fallen_pose=False)
+    probe = Simulation(save_fallen_pose=False, model_path=env_config.get('model_path'))
     import mujoco
     import gymnasium
     import stable_baselines3

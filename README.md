@@ -29,6 +29,21 @@
   --output /tmp/rising_visual_evaluation.json
 ```
 
+## 使用实测 StackForce 结构重新训练
+
+新模型使用 `models/stackforce_stl` 的四个打印件及两只 MG90S，总质量 69.7 g，
+两关节直立零位、行程 ±90°。装配、质量来源及尚待校准的碰撞/驱动参数见
+[新模型说明](models/stackforce_stl/README.md#本地动力学模型2026-11-30)。
+
+```sh
+.venv/bin/python simulate.py --model models/stackforce_stl/robot.xml --headless --steps 5000
+.venv/bin/python -m self_rising.training.train \
+  --model models/stackforce_stl/robot.xml --timesteps 100000 --eval-episodes 4
+```
+
+新训练自动测量新模型的直立质心高度；评估及续训沿用运行目录保存的配置。
+未指定 `--model` 时仍使用原模型，原有演示命令不变。
+
 ## 项目结构
 
 ```text

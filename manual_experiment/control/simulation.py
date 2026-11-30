@@ -20,9 +20,10 @@ FALLEN_POSE = ROOT / 'manual_experiment/data/poses/fallen.json'
 class Simulation:
     """持有模型定义 model 和可变仿真状态 data。"""
 
-    def __init__(self, save_fallen_pose=True):
+    def __init__(self, save_fallen_pose=True, model_path=None):
         self.save_fallen_pose = save_fallen_pose
-        self.model = mujoco.MjModel.from_xml_path(str(MODEL))
+        self.model_path = Path(model_path).resolve() if model_path else MODEL
+        self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
         self.data = mujoco.MjData(self.model)
         # foot 是机器人的自由基座，用它的朝向计算整体倾角。
         self.base = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'foot')
@@ -76,7 +77,7 @@ class Simulation:
         }, indent=2, ensure_ascii=False) + '\n')
 
     def _place_reference(self, pose, direction='right'):
-        """设置参考朝向，并按碰撞网格最低点调整基座高度。"""
+        """设置参考朝向，并按碰撞几何最低点调整基座高度。"""
         mujoco.mj_resetData(self.model, self.data)
         # 模型的局部 Z 轴作为直立参考；侧倒绕 X 轴旋转 90 度。
         # 方向以直立机体坐标定义：前 +X、后 -X、左 +Y、右 -Y。
@@ -87,12 +88,26 @@ class Simulation:
                                      else rotations[direction])
         # 先更新各 geom 的世界坐标变换，后面才能计算旋转后的最低点。
         mujoco.mj_forward(self.model, self.data)
-        # 按实际参与碰撞的网格顶点放置到地面上方，避免重置穿透。
+        # 按实际参与碰撞的几何放置到地面上方，避免重置穿透。
         lowest = float('inf')
         for g in range(self.model.ngeom):
             if not (self.model.geom_contype[g] or self.model.geom_conaffinity[g]):
                 continue
-            if self.model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
+            kind = self.model.geom_type[g]
+            rotation = self.data.geom_xmat[g].reshape(3, 3)
+            center = self.data.geom_xpos[g]
+            size = self.model.geom_size[g]
+            if kind == mujoco.mjtGeom.mjGEOM_BOX:
+                lowest = min(lowest, float(center[2] - np.abs(rotation[2]) @ size))
+                continue
+            if kind in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER):
+                radial = size[0] if kind == mujoco.mjtGeom.mjGEOM_CAPSULE else size[0] * np.linalg.norm(rotation[2, :2])
+                lowest = min(lowest, float(center[2] - radial - abs(rotation[2, 2]) * size[1]))
+                continue
+            if kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+                lowest = min(lowest, float(center[2] - size[0]))
+                continue
+            if kind != mujoco.mjtGeom.mjGEOM_MESH:
                 continue
             mesh = self.model.geom_dataid[g]
             # 所有网格顶点共用一个数组，通过起始地址和数量取出当前网格。
@@ -103,8 +118,8 @@ class Simulation:
             world = vertices @ self.data.geom_xmat[g].reshape(3, 3).T + self.data.geom_xpos[g]
             lowest = min(lowest, float(world[:, 2].min()))
         if not np.isfinite(lowest):
-            raise RuntimeError('没有找到机器人碰撞网格')
-        # 整体升降，让最低顶点位于地面 z=0 上方 1 mm。
+            raise RuntimeError('没有找到机器人碰撞几何')
+        # 整体升降，让最低点位于地面 z=0 上方 1 mm。
         self.data.qpos[2] += .001 - lowest
         self.data.ctrl[:] = 0
         mujoco.mj_forward(self.model, self.data)

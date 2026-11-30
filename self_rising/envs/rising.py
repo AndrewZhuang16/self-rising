@@ -26,7 +26,7 @@ class RisingEnv(gym.Env):
     def __init__(self, frame_skip=10, max_seconds=10.0,
                  standing_height_m=0.05135, height_tolerance_m=0.002, hold_seconds=1.0, stability=None,
                  action_mode="target", reward_mode="rising", action_rate=3.0,
-                 initial_state_mode="fixed"):
+                 initial_state_mode="fixed", model_path=None):
         # 一次 step 保持同一动作 frame_skip 个物理步；max_seconds 是回合时长上限。
         # 若物理步长为 0.001 秒、frame_skip=10，通常每 0.01 秒决策一次。
         super().__init__()
@@ -54,7 +54,7 @@ class RisingEnv(gym.Env):
         if initial_state_mode not in ('fixed', 'four_directions'):
             raise ValueError('未知初始状态模式')
         self.initial_state_mode = initial_state_mode
-        self.sim = Simulation(save_fallen_pose=False)
+        self.sim = Simulation(save_fallen_pose=False, model_path=model_path)
         self.fallen_poses = {'right': self.sim._fallen_qpos.copy()}
         if initial_state_mode == 'four_directions':
             for direction in DIRECTIONS:

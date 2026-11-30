@@ -12,13 +12,14 @@ MODEL = Path(__file__).resolve().parent / "models/self_rising/robot.xml"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, default=MODEL, help="MJCF 模型路径")
     parser.add_argument("--headless", action="store_true", help="无窗口运行")
     parser.add_argument("--steps", type=int, default=2000, help="无窗口仿真步数")
     args = parser.parse_args()
     if args.steps < 0:
         parser.error("--steps 必须为非负整数")
 
-    model = mujoco.MjModel.from_xml_path(str(MODEL))
+    model = mujoco.MjModel.from_xml_path(str(args.model))
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     print(f"MuJoCo {mujoco.__version__}: nq={model.nq}, nv={model.nv}, nu={model.nu}")

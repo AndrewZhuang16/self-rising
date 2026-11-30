@@ -1,11 +1,11 @@
 """按物理步记录执行器目标，使用完整初始物理状态重新仿真。"""
 import json
 import hashlib
+import re
 from datetime import datetime
 from pathlib import Path
 import mujoco
 import numpy as np
-from manual_experiment.control.simulation import MODEL
 from manual_experiment.control.metrics import measure
 from manual_experiment.control.success import SuccessDetector
 
@@ -19,9 +19,10 @@ class Trajectory:
         self.sim = sim
         self.detector = SuccessDetector()
         self.metrics = None
-        # 签名覆盖 MJCF 原文与加载后的网格顶点；配合 MuJoCo 版本检查回放兼容性。
+        # 签名覆盖去除独立注释行的 MJCF 与网格顶点；学习注释不影响已有策略兼容性。
         self.model_signature = hashlib.sha256(
-            MODEL.read_bytes() + sim.model.mesh_vert.tobytes()).hexdigest()
+            re.sub(rb'(?m)^[ \t]*<!--[\s\S]*?-->[ \t]*\n?', b'',
+                   sim.model_path.read_bytes()) + sim.model.mesh_vert.tobytes()).hexdigest()
         self.recording = None
         self.playback = None
         self.cursor = 0
