@@ -78,8 +78,8 @@ class RisingEnv(gym.Env):
         ]
         # 时间上限换算为物理步数并向上取整；不是智能体调用 step 的次数。
         self.max_steps = int(np.ceil(max_seconds / self.sim.model.opt.timestep))
-        # nu 是执行器数量（当前为 2）。每个动作是 [-1, 1] 范围的目标角度编码。
-        # 它表示希望关节转到哪里，不是施加多大的力，也不是转动增量。
+        # nu 是执行器数量（当前为 2），动作均归一化到 [-1, 1]。
+        # target 编码绝对目标角度；rate 编码目标变化率，不是力矩。
         self.action_space = spaces.Box(
             -1.0, 1.0, (self.sim.model.nu,), dtype=np.float32
         )
@@ -119,6 +119,7 @@ class RisingEnv(gym.Env):
                    + .2 * np.clip(self.metrics['joint_speed_rad_s'] / s['joint_scale'], 0, 1))
         orientation = (1 + np.cos(np.radians(self.metrics['tilt_deg']))) / 2
         height_error = min(abs(self.metrics['height_m'] - self.standing_height_m) / .03, 2.)
+        # 接近直立且达到目标高度时才增强低速惩罚，给起身所需的摆动留出空间。
         gate = orientation ** 4 * np.exp(-height_error ** 2)
         return {
             'motion_penalty': float(penalty),
@@ -183,7 +184,7 @@ class RisingEnv(gym.Env):
         self.detector.reset()
         self.metrics = self._measure()
         self.detector.update(self.metrics, self.sim.data.time)
-        # 物理步数从零开始；初始控制目标也换算成动作，供后续计算动作变化量。
+        # 物理步数从零开始；上一目标归一化后写入观测，表达 rate 积分的初态。
         self.physics_steps = 0
         self.previous_action = self.action_from_targets(self.sim.data.ctrl)
         self._done = False
@@ -199,9 +200,10 @@ class RisingEnv(gym.Env):
         action = np.asarray(action, dtype=float)
         if action.shape != self.action_space.shape or not np.isfinite(action).all():
             raise ValueError("动作维度错误或包含非有限数")
-        # 超出 [-1, 1] 的动作截到边界，再映射成实际目标角度。
+        # 超出 [-1, 1] 的动作截到边界，再按所选模式更新目标角度。
         action = np.clip(action, -1.0, 1.0)
-        # -1 对应角度下限，+1 对应上限，0 对应上下限的中点。
+        # rate 按控制周期积分一次目标，其余物理步保持该目标；限制的不是实际关节速度。
+        # target 才直接映射：-1 为下限，+1 为上限，0 为中点。
         if self.action_mode == 'rate':
             target = self.sim.data.ctrl + action * self.action_rate * self.frame_skip * self.sim.model.opt.timestep
             self.sim.data.ctrl[:] = np.clip(target, self.low, self.high)
@@ -257,6 +259,7 @@ class RisingEnv(gym.Env):
             # 成功后额外奖励一次。
             reward += 20.0
         # 缓存本次动作、结束标记和最新观测，为下一次调用做准备。
+        # rate 观测保存实际限幅后的目标编码，而不是本次输入的变化率动作。
         self.previous_action = self.action_from_targets(self.sim.data.ctrl) if self.action_mode == "rate" else action.copy()
         self._done = terminated or truncated
         self.last_observation = self._observation()

@@ -10,6 +10,7 @@ from manual_experiment.control.metrics import measure
 from manual_experiment.control.success import SuccessDetector
 
 DIRECTORY = Path(__file__).resolve().parents[1] / 'data/trajectories'
+# 录制完整积分初态供重新仿真；静态姿态存档只保存 qpos/ctrl，不能替代它。
 STATE = mujoco.mjtState.mjSTATE_INTEGRATION
 
 
@@ -18,6 +19,7 @@ class Trajectory:
         self.sim = sim
         self.detector = SuccessDetector()
         self.metrics = None
+        # 签名覆盖 MJCF 原文与加载后的网格顶点；配合 MuJoCo 版本检查回放兼容性。
         self.model_signature = hashlib.sha256(
             MODEL.read_bytes() + sim.model.mesh_vert.tobytes()).hexdigest()
         self.recording = None
@@ -94,6 +96,7 @@ class Trajectory:
             frame = self.playback['frames'][self.cursor]
             self.sim.data.ctrl[:] = frame['ctrl']
             steps = frame['steps']
+        # 保存目标及其物理步数，不保存墙钟间隔，因此暂停/慢速不会改变回放时序。
         if self.recording is not None:
             self.recording['frames'].append({'ctrl': self.sim.data.ctrl.tolist(), 'steps': steps})
         for _ in range(steps):

@@ -17,6 +17,7 @@ class ValidationCallback(BaseCallback):
             return True
         self.last_check = self.num_timesteps
         result = evaluate(self.model, episodes=(4 if self.env_config.get('initial_state_mode') == 'four_directions' else 1), env_config=self.env_config)
+        # 元组按顺序比较：成功率优先，成功率相同时再选平均回报更高的策略。
         score = (result['success_rate'], result['mean_return'])
         self.logger.record('validation/success_rate', result['success_rate'])
         if score > self.best:

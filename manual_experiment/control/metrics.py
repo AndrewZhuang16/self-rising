@@ -16,6 +16,8 @@ def measure(sim, config=None):
     velocity = np.zeros(6)
     mujoco.mj_objectVelocity(sim.model, sim.data, mujoco.mjtObj.mjOBJ_BODY,
                             base, velocity, 0)
+    # 高度取基座子树（整机）的质心；速度取基座身体，两者参考对象不同。
+    # xmat[base, 8] 是局部 Z 轴与世界竖直轴的点积，裁剪避免 arccos 浮点越界。
     return {
         'tilt_deg': float(np.degrees(np.arccos(np.clip(sim.data.xmat[base, 8], -1, 1)))),
         'height_m': float(sim.data.subtree_com[base, 2] - sim.data.geom_xpos[ground, 2]),

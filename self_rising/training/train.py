@@ -39,6 +39,7 @@ def main():
         "ppo_%Y%m%d_%H%M%S_%f"
     )
     directory.mkdir(parents=True, exist_ok=False)
+    # 训练默认值在此定义，与直接构造 RisingEnv() 的 fixed/target/100 Hz 不同。
     env_config = {"frame_skip": 50, "max_seconds": 10.0,
                   "standing_height_m": 0.05135, "height_tolerance_m": 0.002, "hold_seconds": 1.0, "stability": dict(DEFAULT_STABILITY),
                   "initial_state_mode": args.initial_state_mode or "four_directions",
@@ -70,6 +71,7 @@ def main():
             parser.error('续训必须沿用原初始状态模式；切换方向模式请从头训练')
     if env_config.get('initial_state_mode') == 'four_directions' and args.eval_episodes < 4:
         parser.error('四方向训练的 eval-episodes 至少为 4')
+    # 每个工厂各自创建 MuJoCo 状态；spawn 子进程不共享可变的 model/data。
     def factory(rank):
         def build():
             return Monitor(RisingEnv(**env_config), str(directory / f"episodes_{rank}"),
@@ -126,6 +128,7 @@ def main():
         config['starting_timesteps'] = starting_steps
         (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         model.set_logger(configure(str(directory), ["stdout", "csv"]))
+        # SB3 每次向量步进计作一次回调，但 num_timesteps 增加 n_envs，需折算保存频率。
         callback = CheckpointCallback(
             save_freq=max(10_000 // args.n_envs, 1),
             save_path=str(directory / "checkpoints"),
@@ -134,6 +137,7 @@ def main():
         callbacks = [callback, ValidationCallback(directory, env_config)]
         if training_viewer is not None:
             callbacks.append(training_viewer)
+        # 续训保留累计步数；总步数仍可能因 rollout 取整或回调提前停止而变化。
         model.learn(total_timesteps=args.timesteps, callback=callbacks, reset_num_timesteps=False)
         model.save(directory / "final.zip")
         # 加载磁盘策略后使用全新环境评估，验证保存/加载链路。

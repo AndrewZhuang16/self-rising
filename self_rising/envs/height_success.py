@@ -18,9 +18,11 @@ class HeightSuccessDetector(SuccessDetector):
             raise ValueError('仿真时间倒退，请先重置')
         height = metrics['height_m']
         qualified = math.isfinite(height) and abs(height - self.target) <= self.tolerance + 1e-12
+        # 调用方可同时传入倾角与三项速度上限；名称虽为高度判定，也要求这些条件达标。
         qualified = qualified and all(
             math.isfinite(metrics[key]) and 0 <= metrics[key] <= limit
             for key, limit in self.speed_limits.items())
+        # 仅累计相邻采样均合格的区间；当前不合格或首次合格时均从零计时。
         if qualified and self._qualified:
             self.stable_seconds += simulation_time - self._last_time
         else:
